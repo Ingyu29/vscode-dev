@@ -28,9 +28,7 @@ CHART_URL = "https://fchart.stock.naver.com/sise.nhn"
 DEFAULT_RULES = {
     "budget": 330_000,      # 종목당 매수 한도
     "stop": 0.03,           # 손절률
-    "tp1": 0.05,            # 1차 익절률
-    "tp2": 0.10,            # 2차 익절률
-    "tp1_ratio": 0.5,       # 1차 익절 매도 비중
+    "tp": 0.06,             # 익절률 (전량, 2026-12-02부터)
     "sell_cost": 0.0025,    # 매도 시 세금·수수료
     "cancel_time": "1300",  # 미체결 취소
     "exit_time": "1515",    # 잔량 강제 청산
@@ -105,9 +103,9 @@ def load_day(code: str, ymd: str) -> Day | None:
 
 
 # ---------------------------------------------------------------- 시뮬레이션
-def simulate(day: Day, buy: float, qty: int, stop: float, tp1: float, tp2: float,
+def simulate(day: Day, buy: float, qty: int, stop: float, tp: float,
              rules: dict, at_open: bool = False) -> dict:
-    """분봉 종가 순서대로 체결·손절·익절을 따라간다."""
+    """분봉 종가 순서대로 체결 → 손절 또는 익절(전량) → 15:15 청산을 따라간다."""
     mins = day.minutes
     notes = []
     fill_t = None
@@ -131,9 +129,7 @@ def simulate(day: Day, buy: float, qty: int, stop: float, tp1: float, tp2: float
     if fill_t is None:
         return {"filled": False}
 
-    q1 = int(qty * rules["tp1_ratio"])
     remain, proceeds, legs = qty, 0.0, []
-    tp1_done = False
     start = "0900" if fill_t == "추정" else fill_t
     path = [(t, p) for t, p in mins if t >= start]
     for t, p in path:
@@ -148,33 +144,27 @@ def simulate(day: Day, buy: float, qty: int, stop: float, tp1: float, tp2: float
             proceeds += remain * stop
             legs.append(f"{t[:2]}:{t[2:]} 손절 {remain}주@{stop:,.0f}")
             remain = 0
-        elif not tp1_done and p >= tp1 and q1 > 0:
-            proceeds += q1 * tp1
-            legs.append(f"{t[:2]}:{t[2:]} 1차익절 {q1}주@{tp1:,.0f}")
-            remain -= q1
-            tp1_done = True
-        elif tp1_done and p >= tp2:
-            proceeds += remain * tp2
-            legs.append(f"{t[:2]}:{t[2:]} 2차익절 {remain}주@{tp2:,.0f}")
+        elif p >= tp:
+            proceeds += remain * tp
+            legs.append(f"{t[:2]}:{t[2:]} 익절 {remain}주@{tp:,.0f}")
             remain = 0
     if remain:  # 분봉이 끊긴 경우 종가 청산
         proceeds += remain * day.c
         legs.append(f"종가청산 {remain}주@{day.c:,.0f}")
 
     # 분봉 종가는 꼬리를 놓칠 수 있으므로 일봉 고저가로 경고만 남긴다
-    if not tp1_done and day.h >= tp1:
-        notes.append("고가가 1차 익절가 터치(분봉 종가 미반영)")
+    took_profit = any("익절" in x for x in legs)
+    if not took_profit and day.h >= tp:
+        notes.append("고가가 익절가 터치(분봉 종가 미반영)")
     if not any("손절" in x for x in legs) and day.l <= stop and fill_t != "추정":
         notes.append("저가가 손절가 터치(분봉 종가 미반영)")
 
     cost = buy * qty
     net = proceeds * (1 - rules["sell_cost"]) - cost
     if any("손절" in x for x in legs):
-        outcome = "손절" + (" (1차익절 후)" if tp1_done else "")
-    elif any("2차익절" in x for x in legs):
-        outcome = "2차익절"
-    elif tp1_done:
-        outcome = "1차익절+청산"
+        outcome = "손절"
+    elif took_profit:
+        outcome = "익절"
     else:
         outcome = "강제청산"
     return {"filled": True, "fill_t": fill_t, "buy": buy, "legs": legs,
@@ -188,8 +178,7 @@ def open_scenario(day: Day, rules: dict) -> dict:
         return {"filled": False}
     return simulate(day, o, qty,
                     round_tick(o * (1 - rules["stop"]), up=False),
-                    round_tick(o * (1 + rules["tp1"]), up=True),
-                    round_tick(o * (1 + rules["tp2"]), up=True),
+                    round_tick(o * (1 + rules["tp"]), up=True),
                     rules, at_open=True)
 
 
@@ -208,7 +197,8 @@ def verify(rec: dict, rules: dict, now: datetime) -> list | None:
     if day is None:
         return None
     buy, qty = num(rec["매수가(지정가)"]), int(num(rec["수량"]) or 0)
-    stop, tp1, tp2 = num(rec["손절가"]), num(rec["1차 익절가"]), num(rec["2차 익절가"])
+    stop = num(rec["손절가"])
+    tp = num(rec.get("익절가") or rec.get("1차 익절가"))  # 2026-12-02 헤더 변경 전후 모두 지원
     sheet_prev = num(rec["전일종가"])
     invalid = parse_invalid(rec.get("무효화 조건", ""))
     notes = []
@@ -219,7 +209,7 @@ def verify(rec: dict, rules: dict, now: datetime) -> list | None:
         res = {"filled": False}
         outcome = "무효화(주문 안 함)"
     else:
-        res = simulate(day, buy, qty, stop, tp1, tp2, rules)
+        res = simulate(day, buy, qty, stop, tp, rules)
         outcome = res["outcome"] if res["filled"] else "미체결"
     notes += res.get("notes", [])
     op = open_scenario(day, rules)
