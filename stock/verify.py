@@ -258,6 +258,8 @@ def main() -> None:
     now = datetime.now(KST)
     out = []
     for rec in recs:
+        if not rec.get("코드", "").strip().lstrip("'") or rec.get("종목") == "관망":
+            continue  # 관망 행은 검증할 주문이 없음
         key = (rec["거래일"], rec["코드"].zfill(6))
         if key in done:
             continue
