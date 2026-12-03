@@ -21,7 +21,7 @@ import requests
 KST = timezone(timedelta(hours=9))
 API = "https://m.stock.naver.com/api/stocks/{sort}/{market}"
 HEADER = ["시장", "코드", "종목명", "종가", "등락률(%)", "거래대금(억원)", "시가총액(억원)",
-          "상한가", "거래정지", "기준시각"]
+          "상한가", "거래정지"]
 
 
 def num(s: str) -> float:
@@ -56,7 +56,8 @@ def keep(s: dict) -> bool:
 
 def row(s: dict, market: str) -> list:
     status = s.get("compareToPreviousPrice", {}).get("name", "")
-    return [
+    num_or_int = lambda v: int(v) if float(v).is_integer() else v
+    return [num_or_int(x) if isinstance(x, float) else x for x in [
         "코스피" if market == "KOSPI" else "코스닥",
         "'" + s["itemCode"],
         s["stockName"],
@@ -66,14 +67,29 @@ def row(s: dict, market: str) -> list:
         num(s["marketValue"]),                               # 억원
         "Y" if status == "UPPER_LIMIT" else "",
         "" if s.get("tradeStopType", {}).get("name") == "TRADING" else "Y",
-        s.get("localTradedAt", "")[:16].replace("T", " "),
-    ]
+    ]]
+
+
+# 시트에 옮겨 쓴 값이 원본과 같은지 확인하는 검산값. 시트의 CHECK_FORMULA 결과와 같아야 한다.
+CHECK_FORMULA = ("=SUM(MAP(A2:A{last},B2:B{last},C2:C{last},D2:D{last},E2:E{last},F2:F{last},"
+                 "G2:G{last},H2:H{last},LAMBDA(a,b,c,d,e,f,g,h,"
+                 "SUMPRODUCT(UNICODE(MID(c,SEQUENCE(LEN(c)),1))*SEQUENCE(LEN(c)))+VALUE(b)*7+d*3"
+                 "+ROUND(e*100)*11+ROUND(f*10)*13+g*17+IF(h=\"Y\",19,0)+IF(a=\"코스피\",23,29))))")
+
+
+def checksum(r: list) -> int:
+    market, code, name, close, chg, value, cap, upper, _ = r
+    return (sum(ord(ch) * (i + 1) for i, ch in enumerate(name)) + int(code.lstrip("'")) * 7
+            + close * 3 + round(chg * 100) * 11 + round(value * 10) * 13 + cap * 17
+            + (19 if upper == "Y" else 0) + (23 if market == "코스피" else 29))
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=200, help="시장별 거래대금 상위 몇 종목")
     ap.add_argument("--up", type=int, default=100, help="시장별 상승률 상위 몇 종목")
+    ap.add_argument("--min-value", type=float, default=100, help="이 거래대금(억원) 이상만 남김")
+    ap.add_argument("--min-up", type=float, default=10, help="또는 이 등락률(%%) 이상이면 남김")
     a = ap.parse_args()
 
     seen, rows, latest = set(), [], ""
@@ -85,13 +101,18 @@ def main() -> None:
                 seen.add(s["itemCode"])
                 rows.append(row(s, market))
                 latest = max(latest, s.get("localTradedAt", ""))
+    # 시트에 넣을 분량을 줄이려고 거래대금이 작고 덜 오른 종목은 뺀다
+    rows = [r for r in rows if r[5] >= a.min_value or r[4] >= a.min_up]
     rows.sort(key=lambda r: -r[5])  # 거래대금 큰 순
     now = datetime.now(KST)
     if now.strftime("%H%M") < "1630" or latest[:10] != now.strftime("%Y-%m-%d"):
         print(f"[warn] 확정 전이거나 오늘 자료가 아닙니다 (지금 {now:%H:%M}, 자료 {latest[:16]})",
               file=sys.stderr)
-    json.dump({"base_date": latest[:10], "header": HEADER, "rows": rows},
-              sys.stdout, ensure_ascii=False)
+    json.dump({"base_date": latest[:10], "as_of": latest[:16].replace("T", " "),
+               "checksum": sum(checksum(r) for r in rows),
+               "checksum_formula": CHECK_FORMULA.format(last=len(rows) + 1),
+               "header": HEADER, "rows": rows},
+              sys.stdout, ensure_ascii=False, separators=(",", ":"))
 
 
 if __name__ == "__main__":
