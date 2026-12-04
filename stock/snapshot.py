@@ -1,10 +1,11 @@
-"""장 마감 후 국내 주식 확정 시세 스냅샷.
+"""장 마감 후 국내 주식 확정 시세(KRX 정규장 종가) 스냅샷.
 
 네이버 증권 모바일 API에서 코스피·코스닥의 거래대금 상위와 상승률 상위 종목을 받아
 '전일시세' 탭에 쓸 행(JSON)을 출력한다. 아침 추천 작업은 네이버에 접속할 수 없어서,
 이 탭의 확정 종가·거래대금·시가총액을 그대로 읽어 쓴다.
 
-정규장 종가는 16:30에 확정되므로(closePriceSendTime 1630) 그 뒤에 실행한다.
+주의: 15:40 이후에는 NXT 애프터마켓이 열려 모바일 API의 closePrice 가 애프터마켓 가격으로
+바뀐다. 그래서 각 종목의 KRX 종가는 분봉 15:30 값(종가 단일가)에서 가져온다.
 
 사용법: python snapshot.py [--top 200] [--up 100]
 출력: {"base_date": "YYYY-MM-DD", "header": [...], "rows": [[...], ...]}
@@ -24,8 +25,19 @@ HEADER = ["시장", "코드", "종목명", "종가", "등락률(%)", "거래대�
           "상한가", "거래정지"]
 
 
+def _safe(fn, *args):
+    try:
+        return fn(*args)
+    except Exception:
+        return None
+
+
 def num(s: str) -> float:
-    return float(str(s).replace(",", "") or 0)
+    t = str(s).replace(",", "").strip()
+    try:
+        return float(t)
+    except ValueError:  # 거래 없음 등으로 "-" 가 오는 경우
+        return 0.0
 
 
 def fetch(sort: str, market: str, count: int) -> list[dict]:
@@ -40,6 +52,23 @@ def fetch(sort: str, market: str, count: int) -> list[dict]:
         out += stocks
         page += 1
     return out
+
+
+MINUTE_URL = "https://fchart.stock.naver.com/sise.nhn"
+
+
+def krx_close(code: str, ymd: str) -> float | None:
+    """분봉의 15:30 값 = KRX 정규장 종가."""
+    import re
+    r = requests.get(MINUTE_URL, params={"symbol": code, "timeframe": "minute",
+                                         "count": 500, "requestType": 0}, timeout=20)
+    r.raise_for_status()
+    text = r.content.decode("euc-kr", errors="replace")
+    for d in re.findall(r'<item data="([^"]+)"', text):
+        f = d.split("|")
+        if f[0] == ymd + "1530" and f[4] != "null":
+            return float(f[4])
+    return None
 
 
 def keep(s: dict) -> bool:
@@ -103,9 +132,28 @@ def main() -> None:
                 latest = max(latest, s.get("localTradedAt", ""))
     # 시트에 넣을 분량을 줄이려고 거래대금이 작고 덜 오른 종목은 뺀다
     rows = [r for r in rows if r[5] >= a.min_value or r[4] >= a.min_up]
+
+    # 종가·등락률을 KRX 정규장 종가로 바로잡는다 (애프터마켓 가격 제거)
+    from concurrent.futures import ThreadPoolExecutor
+    ymd = latest[:10].replace("-", "")
+    codes = [r[1].lstrip("'") for r in rows]
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        closes = list(ex.map(lambda c: _safe(krx_close, c, ymd), codes))
+    missing = 0
+    for r, kc in zip(rows, closes):
+        if kc is None:
+            missing += 1
+            continue
+        prev = r[3] / (1 + r[4] / 100) if r[4] != -100 else 0  # API 값으로 전일종가 역산
+        r[3] = int(kc) if float(kc).is_integer() else kc
+        if prev:
+            r[4] = round((kc / prev - 1) * 100, 2)
+            r[7] = "Y" if r[4] >= 29.5 else ""  # 상한가(+30%, 호가 반올림 감안)
+    if missing:
+        print(f"[warn] KRX 종가를 못 구한 종목 {missing}개는 API 값 그대로", file=sys.stderr)
     rows.sort(key=lambda r: -r[5])  # 거래대금 큰 순
     now = datetime.now(KST)
-    if now.strftime("%H%M") < "1630" or latest[:10] != now.strftime("%Y-%m-%d"):
+    if now.strftime("%H%M") < "1535" or latest[:10] != now.strftime("%Y-%m-%d"):
         print(f"[warn] 확정 전이거나 오늘 자료가 아닙니다 (지금 {now:%H:%M}, 자료 {latest[:16]})",
               file=sys.stderr)
     json.dump({"base_date": latest[:10], "as_of": latest[:16].replace("T", " "),

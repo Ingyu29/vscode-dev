@@ -91,14 +91,33 @@ class Day:
 
 
 def load_day(code: str, ymd: str) -> Day | None:
+    """정규장(09:00~15:30) 기준 하루 시세.
+
+    네이버 일봉은 KRX 정규장과 NXT(넥스트레이드) 프리·애프터마켓이 합쳐져 있어서
+    종가·고가·저가가 KRX 정규장 값과 다를 수 있다. 그래서 분봉에서 정규장 구간만 쓴다.
+    분봉의 15:30 값이 KRX 종가(종가 단일가)다. 분봉이 없으면 일봉으로 대신한다.
+    """
     daily = fetch(code, "day", 30)
     idx = next((i for i, d in enumerate(daily) if d[0] == ymd), None)
     if idx is None or idx == 0:
         return None
-    o, h, l, c = (float(x) for x in daily[idx][1:5])
-    prev_close = float(daily[idx - 1][4])
-    minutes = [(d[0][8:12], float(d[4])) for d in fetch(code, "minute", 3000)
-               if d[0][:8] == ymd and "0900" <= d[0][8:12] <= "1530" and d[4] != "null"]
+    prev_ymd = daily[idx - 1][0]
+    all_min = [(d[0][:8], d[0][8:12], float(d[4])) for d in fetch(code, "minute", 3000)
+               if d[4] != "null"]
+    reg = lambda day: [(t, p) for dd, t, p in all_min if dd == day and "0900" <= t <= "1530"]
+    minutes, prev_min = reg(ymd), reg(prev_ymd)
+
+    def close_of(mins, fallback):
+        last = [p for t, p in mins if t == "1530"]
+        return last[0] if last else fallback
+
+    prev_close = close_of(prev_min, float(daily[idx - 1][4]))
+    if minutes:
+        prices = [p for _, p in minutes]
+        o, h, l = minutes[0][1], max(prices), min(prices)
+        c = close_of(minutes, prices[-1])
+    else:
+        o, h, l, c = (float(x) for x in daily[idx][1:5])
     return Day(prev_close, o, h, l, c, minutes)
 
 
@@ -203,7 +222,7 @@ def verify(rec: dict, rules: dict, now: datetime) -> list | None:
     invalid = parse_invalid(rec.get("무효화 조건", ""))
     notes = []
     if sheet_prev and abs(sheet_prev / day.prev_close - 1) > 0.005:
-        notes.append("시트 전일종가가 실제 종가와 다름(장중 가격 사용 의심)")
+        notes.append("시트 전일종가가 KRX 종가와 다름")
 
     if invalid and day.o < invalid:
         res = {"filled": False}
