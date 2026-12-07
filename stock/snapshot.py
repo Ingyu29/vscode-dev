@@ -137,8 +137,16 @@ def main() -> None:
     from concurrent.futures import ThreadPoolExecutor
     ymd = latest[:10].replace("-", "")
     codes = [r[1].lstrip("'") for r in rows]
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         closes = list(ex.map(lambda c: _safe(krx_close, c, ymd), codes))
+    # 실패한 종목은 천천히 한 번 더 (동시 요청이 몰리면 가끔 끊김)
+    for i, kc in enumerate(closes):
+        if kc is None:
+            for _ in range(3):
+                kc = _safe(krx_close, codes[i], ymd)
+                if kc is not None:
+                    break
+            closes[i] = kc
     missing = 0
     for r, kc in zip(rows, closes):
         if kc is None:
