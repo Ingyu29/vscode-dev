@@ -32,9 +32,10 @@ DEFAULT_RULES = {
     "sell_cost": 0.0025,    # 매도 시 세금·수수료
     "cancel_time": "1300",  # 미체결 취소
     "exit_time": "1515",    # 잔량 강제 청산
+    "old_depth": 0.02,      # 비교용 이전 매수가 규칙: 전일종가 × (1 − 2%) (2026-12-11까지)
 }
 
-# '검증' 탭 열 (A~Y). {r} 은 행 번호로 치환된다. 비율은 수식으로 넣는다.
+# '검증' 탭 열 (A~AA). {r} 은 행 번호로 치환된다. 비율은 수식으로 넣는다.
 HEADER = [
     "거래일", "순위", "종목", "코드",                              # A-D
     "시트 전일종가", "실제 전일종가", "전일종가 오차",              # E-G
@@ -42,7 +43,8 @@ HEADER = [
     "매수가", "매수가(전일종가 대비)", "수량",                     # N-P
     "추천대로 결과", "체결시각", "청산 내역", "순손익(원)", "수익률",  # Q-U
     "시가매수 결과", "시가매수 순손익(원)",                        # V-W
-    "메모", "검증시각",                                           # X-Y
+    "이전 규칙(-2%) 결과", "이전 규칙(-2%) 순손익(원)",            # X-Y
+    "메모", "검증시각",                                           # Z-AA
 ]
 
 
@@ -65,6 +67,11 @@ def tick(price: float) -> int:
 def round_tick(price: float, up: bool) -> int:
     t = tick(price)
     return int((math.ceil if up else math.floor)(price / t) * t)
+
+
+def mround(price: float, t: int) -> int:
+    """구글 시트 MROUND 와 같은 반올림(추천 탭 손절가·익절가 수식과 맞춤)."""
+    return int(math.floor(price / t + 0.5) * t)
 
 
 def pct(a: float, b: float) -> str:
@@ -201,6 +208,30 @@ def open_scenario(day: Day, rules: dict) -> dict:
                     rules, at_open=True)
 
 
+def old_rule_scenario(day: Day, rules: dict, invalid: float | None) -> dict:
+    """이전 규칙(확정 전일종가 −2% 지정가)이었다면. 무효화·익절·손절 규칙은 현재와 같다."""
+    buy = round_tick(day.prev_close * (1 - rules["old_depth"]), up=False)
+    if invalid and day.o < invalid:
+        return {"filled": False, "outcome": "무효화(주문 안 함)"}
+    qty = int(rules["budget"] // buy)
+    if qty == 0:
+        return {"filled": False, "outcome": ""}
+    t = tick(buy)
+    res = simulate(day, buy, qty, mround(buy * (1 - rules["stop"]), t),
+                   mround(buy * (1 + rules["tp"]), t), rules)
+    res.setdefault("outcome", "미체결")
+    res["buy"] = buy
+    return res
+
+
+def scenario_text(res: dict) -> str:
+    if res.get("filled"):
+        return f"{res['outcome']}: 매수 {res['buy']:,.0f} " + " / ".join(res["legs"])
+    if res.get("outcome") == "미체결":
+        return f"미체결: 매수 {res['buy']:,.0f}"
+    return res.get("outcome", "")
+
+
 # ---------------------------------------------------------------- 메인
 def parse_invalid(text: str) -> float | None:
     m = re.search(r"([\d,]+)\s*원\s*아래", text or "")
@@ -232,6 +263,7 @@ def verify(rec: dict, rules: dict, now: datetime) -> list | None:
         outcome = res["outcome"] if res["filled"] else "미체결"
     notes += res.get("notes", [])
     op = open_scenario(day, rules)
+    old = old_rule_scenario(day, rules, invalid)
 
     filled = res.get("filled", False)
     fill_t = res.get("fill_t", "")
@@ -247,6 +279,8 @@ def verify(rec: dict, rules: dict, now: datetime) -> list | None:
         "=IF(R{r}=\"\",\"\",T{r}/(N{r}*P{r}))",
         f"{op['outcome']}: " + " / ".join(op["legs"]) if op.get("filled") else "",
         op.get("net", ""),
+        scenario_text(old),
+        old["net"] if old.get("filled") else 0,
         "; ".join(notes),
         "'" + now.strftime("%Y-%m-%d %H:%M"),
     ]
