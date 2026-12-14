@@ -95,6 +95,8 @@ class Day:
     l: float
     c: float
     minutes: list[tuple[str, float]]  # (HHMM, 분 종가), 정규장만
+    day_h: float | None = None  # 일봉 고가·저가(꼬리 포함, NXT 포함 가능) — 경고용
+    day_l: float | None = None
 
 
 def load_day(code: str, ymd: str) -> Day | None:
@@ -125,7 +127,8 @@ def load_day(code: str, ymd: str) -> Day | None:
         c = close_of(minutes, prices[-1])
     else:
         o, h, l, c = (float(x) for x in daily[idx][1:5])
-    return Day(prev_close, o, h, l, c, minutes)
+    return Day(prev_close, o, h, l, c, minutes,
+               float(daily[idx][2]), float(daily[idx][3]))
 
 
 # ---------------------------------------------------------------- 시뮬레이션
@@ -180,10 +183,12 @@ def simulate(day: Day, buy: float, qty: int, stop: float, tp: float,
 
     # 분봉 종가는 꼬리를 놓칠 수 있으므로 일봉 고저가로 경고만 남긴다
     took_profit = any("익절" in x for x in legs)
-    if not took_profit and day.h >= tp:
-        notes.append("고가가 익절가 터치(분봉 종가 미반영)")
-    if not any("손절" in x for x in legs) and day.l <= stop and fill_t != "추정":
-        notes.append("저가가 손절가 터치(분봉 종가 미반영)")
+    hi = max(day.h, day.day_h or 0)
+    lo = min(day.l, day.day_l or day.l)
+    if not took_profit and hi >= tp:
+        notes.append(f"고가 {hi:,.0f}가 익절가 터치(분봉 종가 미반영, 실제 익절 가능)")
+    if not any("손절" in x for x in legs) and lo <= stop and fill_t != "추정":
+        notes.append(f"저가 {lo:,.0f}가 손절가 터치(분봉 종가 미반영, 실제 손절 가능)")
 
     cost = buy * qty
     net = proceeds * (1 - rules["sell_cost"]) - cost
