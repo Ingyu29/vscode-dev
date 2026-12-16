@@ -185,6 +185,10 @@ def simulate(day: Day, buy: float, qty: int, stop: float, tp: float,
     took_profit = any("익절" in x for x in legs)
     hi = max(day.h, day.day_h or 0)
     lo = min(day.l, day.day_l or day.l)
+    # 체결 전에 이미 찍힌 고가(예: 갭상승 시가)는 체결 후 익절과 무관하다
+    before = [p for t, p in mins if t < start]
+    if before and max(before) >= hi:
+        hi = max([p for _, p in path] or [0])
     if not took_profit and hi >= tp:
         notes.append(f"고가 {hi:,.0f}가 익절가 터치(분봉 종가 미반영, 실제 익절 가능)")
     if not any("손절" in x for x in legs) and lo <= stop and fill_t != "추정":
