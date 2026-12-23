@@ -170,8 +170,9 @@ def simulate(day: Day, buy: float, qty: int, stop: float, tp: float,
             remain = 0
             break
         if p <= stop:
-            proceeds += remain * stop
-            legs.append(f"{t[:2]}:{t[2:]} 손절 {remain}주@{stop:,.0f}")
+            out = min(stop, p)  # 손절가 아래로 건너뛰면(예: 시가가 손절가 아래) 그 가격에 팔림
+            proceeds += remain * out
+            legs.append(f"{t[:2]}:{t[2:]} 손절 {remain}주@{out:,.0f}")
             remain = 0
         elif p >= tp:
             proceeds += remain * tp
