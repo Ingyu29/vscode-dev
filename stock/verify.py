@@ -35,6 +35,10 @@ DEFAULT_RULES = {
     "old_depth": 0.02,      # 비교용 이전 매수가 규칙: 전일종가 × (1 − 2%) (2026-12-11까지)
 }
 
+# 2027-01-04부터 매수 규칙: 시가 매수, 매수 상한(= 전일종가 +2%, 추천 탭 J열)을 넘는 갭상승이면 취소.
+# 손절·익절은 체결가(시가) 기준. 그 전 거래일은 당시 규칙(지정가)으로 검증한다.
+OPEN_RULE_DATE = "2027-01-04"
+
 # '검증' 탭 열 (A~AA). {r} 은 행 번호로 치환된다. 비율은 수식으로 넣는다.
 HEADER = [
     "거래일", "순위", "종목", "코드",                              # A-D
@@ -268,6 +272,17 @@ def verify(rec: dict, rules: dict, now: datetime) -> list | None:
     if invalid and day.o < invalid:
         res = {"filled": False}
         outcome = "무효화(주문 안 함)"
+    elif rec["거래일"] >= OPEN_RULE_DATE:
+        # 시가 매수: 시가 ≤ 매수 상한이면 시가에 체결, 넘으면(+2% 초과 갭상승) 취소. 장중 재진입 없음.
+        if day.o > buy:
+            res = {"filled": False}
+            outcome = "미체결(갭상승 취소)"
+        else:
+            t = tick(day.o)
+            res = simulate(day, day.o, qty, mround(day.o * (1 - rules["stop"]), t),
+                           mround(day.o * (1 + rules["tp"]), t), rules, at_open=True)
+            outcome = res["outcome"]
+            buy = day.o
     else:
         res = simulate(day, buy, qty, stop, tp, rules)
         outcome = res["outcome"] if res["filled"] else "미체결"
